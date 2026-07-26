@@ -1,0 +1,1256 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Талбай хэмжигч</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg: #0b1210;
+    --panel: #101a17;
+    --panel-2: #14201c;
+    --line: #22332c;
+    --text: #e9f2ec;
+    --muted: #8aa398;
+    --accent: #ff7a3d;
+    --accent-dim: #ff7a3d33;
+    --teal: #35d9b0;
+    --teal-dim: #35d9b022;
+    --danger: #ff5c5c;
+    --radius: 14px;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{
+    margin:0; padding:0; height:100%; overflow:hidden;
+    background:var(--bg); color:var(--text);
+    font-family:'Space Grotesk', system-ui, sans-serif;
+  }
+  #app{ position:fixed; inset:0; display:flex; flex-direction:column; justify-content:flex-end; }
+
+  /* ---- Top bar (hidden in fullscreen) ---- */
+  #topbar{
+    display:flex; align-items:center;
+    padding: max(10px, env(safe-area-inset-top)) 14px 10px 14px;
+    background:linear-gradient(180deg, rgba(11,18,16,0.95), rgba(11,18,16,0.0));
+    position:absolute; top:0; left:0; right:0; z-index:500;
+    pointer-events:none;
+    transition:opacity .2s, transform .2s;
+  }
+  #topbar .brand{
+    display:flex; align-items:center; gap:10px; pointer-events:auto;
+    background:rgba(16,26,23,0.85); border:1px solid var(--line); border-radius:12px;
+    padding:6px 12px 6px 8px; backdrop-filter:blur(6px);
+  }
+  .brand-logo{ height:30px; width:auto; display:block; flex-shrink:0; }
+  #topbar h1{font-size:15px; font-weight:600; margin:0; letter-spacing:0.2px;}
+  #topbar .sub{font-size:10px; color:var(--muted); font-family:'JetBrains Mono',monospace; letter-spacing:0.5px;}
+
+  /* ---- Floating map toolbar: fullscreen, basemap, north arrow (always visible) ---- */
+  #mapToolbar{
+    position:absolute; top:max(10px, env(safe-area-inset-top)); right:14px; z-index:900;
+    display:flex; flex-direction:column; align-items:flex-end; gap:8px;
+  }
+  .toolbtn{
+    pointer-events:auto;
+    background:rgba(16,26,23,0.85); border:1px solid var(--line); color:var(--text);
+    backdrop-filter:blur(6px);
+    display:flex; align-items:center; justify-content:center;
+  }
+  #fullscreenBtn{
+    width:38px; height:38px; border-radius:10px;
+  }
+  #fullscreenBtn svg{ width:18px; height:18px; }
+  #basemapToggle{
+    font-family:'JetBrains Mono',monospace; font-size:11px; padding:7px 10px; border-radius:10px;
+  }
+  #northArrow{
+    pointer-events:none; width:32px; height:42px;
+    display:flex; align-items:center; justify-content:center;
+    filter:drop-shadow(0 2px 5px rgba(0,0,0,0.6));
+  }
+
+  #trackBtn.active{
+    background:var(--accent); border-color:var(--accent); color:#1a0f08;
+  }
+  #trackBtn.active svg{ animation:track-pulse 1.4s ease-in-out infinite; }
+  @keyframes track-pulse{ 0%,100%{ opacity:1; } 50%{ opacity:0.5; } }
+
+  /* ---- Live GPS "you are here" marker ---- */
+  .me-marker-wrap{ position:relative; width:20px; height:20px; }
+  .me-dot{
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    width:16px; height:16px; border-radius:50%;
+    background:#4285f4; border:3px solid #ffffff;
+    box-shadow:0 1px 5px rgba(0,0,0,0.5);
+    z-index:2;
+  }
+  .me-pulse{
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%) scale(1);
+    width:16px; height:16px; border-radius:50%;
+    background:rgba(66,133,244,0.45);
+    animation:me-pulse-anim 1.8s ease-out infinite;
+    z-index:1;
+  }
+  @keyframes me-pulse-anim{
+    0%{ transform:translate(-50%,-50%) scale(1); opacity:0.7; }
+    100%{ transform:translate(-50%,-50%) scale(4.5); opacity:0; }
+  }
+
+  /* ---- Fullscreen mode: hide chrome, map takes the whole viewport ---- */
+  body.fs-active #topbar{ opacity:0; transform:translateY(-12px); pointer-events:none; }
+  body.fs-active #sheet{ display:none; }
+  body.fs-active #crosshair{ display:none !important; }
+
+  /* ---- Leaflet control theming ---- */
+  .leaflet-control-scale{ margin-bottom:14px !important; margin-left:12px !important; }
+  .leaflet-control-scale-line{
+    background:rgba(16,26,23,0.85) !important; border:1px solid var(--line) !important;
+    color:var(--text) !important; font-family:'JetBrains Mono',monospace !important; font-size:11px !important;
+    padding:3px 8px !important; border-radius:8px !important; backdrop-filter:blur(6px);
+    box-shadow:none !important; text-shadow:none !important;
+  }
+  .leaflet-control-zoom{ margin-bottom:14px !important; margin-right:12px !important; border:none !important; }
+  .leaflet-control-zoom a{
+    background:rgba(16,26,23,0.85) !important; color:var(--text) !important; border:1px solid var(--line) !important;
+    backdrop-filter:blur(6px);
+  }
+  .leaflet-control-zoom a:hover{ background:rgba(20,32,28,0.95) !important; }
+
+  /* ---- Map ---- */
+  #map{ position:absolute; inset:0; background:#0b1210; }
+  .leaflet-container{ background:#0b1210; }
+
+  /* number badge markers */
+  .pt-badge{
+    width:26px;height:26px;border-radius:50%;
+    background:var(--panel); border:2px solid var(--accent);
+    color:var(--text); font-family:'JetBrains Mono',monospace; font-weight:700; font-size:12px;
+    display:flex; align-items:center; justify-content:center;
+    box-shadow:0 2px 8px rgba(0,0,0,0.5);
+  }
+
+  /* ---- Crosshair for tap mode ---- */
+  #crosshair{
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    width:34px; height:34px; pointer-events:none; z-index:400; display:none;
+  }
+  #crosshair svg{ width:100%; height:100%; filter:drop-shadow(0 0 4px rgba(0,0,0,0.6)); }
+
+  /* ---- Bottom sheet ---- */
+  #sheet{
+    position:relative; z-index:600;
+    background:var(--panel);
+    border-top-left-radius:20px; border-top-right-radius:20px;
+    box-shadow: 0 -8px 30px rgba(0,0,0,0.45);
+    padding: 10px 16px max(14px, env(safe-area-inset-bottom)) 16px;
+    max-height:62vh; overflow-y:auto;
+    transition: max-height 0.25s ease;
+    border-top:1px solid var(--line);
+  }
+  #sheet.collapsed{ max-height:96px; overflow:hidden; }
+  #dragHandle{
+    width:40px; height:4px; border-radius:2px; background:var(--line);
+    margin:2px auto 12px auto; cursor:pointer;
+  }
+
+  /* Mode tabs */
+  .tabs{ display:flex; gap:6px; background:var(--panel-2); padding:4px; border-radius:12px; margin-bottom:12px;}
+  .tab{
+    flex:1; text-align:center; padding:9px 6px; border-radius:9px; font-size:13px; font-weight:600;
+    color:var(--muted); cursor:pointer; user-select:none; transition:all .15s;
+  }
+  .tab.active{ background:var(--accent); color:#1a0f08; }
+
+  .panel{ display:none; }
+  .panel.active{ display:block; }
+
+  /* Tap mode */
+  #tapStats{
+    display:flex; gap:10px; margin-bottom:12px;
+  }
+  .stat-chip{
+    flex:1; background:var(--panel-2); border:1px solid var(--line); border-radius:12px;
+    padding:10px 12px;
+  }
+  .stat-chip .k{ font-size:10px; color:var(--muted); font-family:'JetBrains Mono',monospace; text-transform:uppercase; letter-spacing:0.5px;}
+  .stat-chip .v{ font-size:17px; font-weight:700; font-family:'JetBrains Mono',monospace; color:var(--teal); margin-top:2px;}
+
+  .btnrow{ display:flex; gap:8px; flex-wrap:wrap; }
+  button{
+    font-family:'Space Grotesk', sans-serif; border:none; cursor:pointer;
+    border-radius:11px; font-weight:600; font-size:13px; padding:11px 14px;
+    display:flex; align-items:center; justify-content:center; gap:6px;
+  }
+  .btn-primary{ background:var(--accent); color:#1a0f08; flex:1; min-width:120px;}
+  .btn-secondary{ background:var(--panel-2); color:var(--text); border:1px solid var(--line); }
+  .btn-danger{ background:transparent; color:var(--danger); border:1px solid #ff5c5c44; }
+  .btn-ghost{ background:transparent; color:var(--muted); border:1px dashed var(--line); }
+  button:active{ transform:scale(0.97); }
+  button:disabled{ opacity:0.4; }
+
+  /* Text mode */
+  textarea{
+    width:100%; min-height:100px; background:var(--panel-2); color:var(--text);
+    border:1px solid var(--line); border-radius:12px; padding:10px 12px;
+    font-family:'JetBrains Mono',monospace; font-size:13px; resize:vertical; line-height:1.5;
+  }
+  textarea::placeholder{ color:#556a60; }
+  .hint{ font-size:11px; color:var(--muted); margin:6px 0 10px 0; line-height:1.5;}
+
+  .format-hint{
+    background:var(--panel-2); border:1px solid var(--line); border-radius:11px;
+    margin-bottom:10px; overflow:hidden;
+  }
+  .format-hint summary{
+    list-style:none; cursor:pointer; padding:10px 12px; font-size:12px; color:var(--muted);
+    display:flex; align-items:center; justify-content:space-between; font-weight:600;
+    user-select:none; gap:8px;
+  }
+  .format-hint summary::-webkit-details-marker{ display:none; }
+  .format-hint summary::after{
+    content:'▾'; font-size:10px; color:var(--muted); transition:transform .15s; flex-shrink:0;
+  }
+  .format-hint[open] summary::after{ transform:rotate(180deg); }
+  .format-hint[open] summary{ border-bottom:1px solid var(--line); }
+  .format-hint .hint-content{
+    padding:10px 12px 12px 12px; font-size:11px; color:var(--muted); line-height:1.6;
+  }
+  .format-hint code{
+    background:rgba(0,0,0,0.25); padding:1px 5px; border-radius:5px; font-family:'JetBrains Mono',monospace;
+  }
+  .order-toggle{
+    display:flex; align-items:center; justify-content:space-between;
+    background:var(--panel-2); border:1px solid var(--line); border-radius:11px;
+    padding:8px 12px; margin-bottom:10px; font-size:12px; color:var(--muted);
+  }
+  .switch{
+    width:38px; height:22px; background:var(--line); border-radius:12px; position:relative; cursor:pointer; flex-shrink:0;
+  }
+  .switch .knob{
+    width:18px;height:18px;border-radius:50%;background:var(--text); position:absolute; top:2px; left:2px;
+    transition:left .15s;
+  }
+  .switch.on{ background:var(--accent-dim); }
+  .switch.on .knob{ left:18px; background:var(--accent); }
+
+  /* Results */
+  #results{ margin-top:14px; display:none; }
+  #results.show{ display:block; }
+  .result-card{
+    background:var(--panel-2);
+    border:1px solid var(--line); border-radius:14px; padding:14px;
+    margin-bottom:10px;
+  }
+  .result-card .type{
+    display:inline-block; font-size:10px; font-family:'JetBrains Mono',monospace;
+    background:var(--teal); color:#062b22; padding:3px 8px; border-radius:6px; font-weight:700; letter-spacing:0.5px;
+  }
+  .result-card .big{ font-size:28px; font-weight:700; margin-top:8px; font-family:'JetBrains Mono',monospace; }
+  .result-card .small{ font-size:12px; color:var(--muted); margin-top:2px; font-family:'JetBrains Mono',monospace;}
+  .result-grid{ display:flex; gap:8px; margin-top:10px; }
+  .result-grid .item{ flex:1; background:rgba(0,0,0,0.2); border-radius:10px; padding:8px 10px;}
+  .result-grid .item .k{ font-size:9px; color:var(--muted); text-transform:uppercase; font-family:'JetBrains Mono',monospace;}
+  .result-grid .item .v{ font-size:14px; font-weight:700; font-family:'JetBrains Mono',monospace; margin-top:2px;}
+
+  #coordList{ margin-top:10px; }
+
+  .export-bar{
+    display:none; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;
+  }
+  .export-bar.show{ display:flex; }
+  .export-label{
+    font-size:11px; color:var(--muted); font-family:'JetBrains Mono',monospace;
+    text-transform:uppercase; letter-spacing:0.5px; margin-right:2px;
+  }
+  .export-btn{
+    background:var(--panel-2); border:1px solid var(--line); color:var(--text);
+    font-family:'JetBrains Mono',monospace; font-size:11px; font-weight:700;
+    padding:8px 13px; border-radius:9px; cursor:pointer;
+  }
+  .export-btn:active{ transform:scale(0.96); }
+
+  .summary-card{
+    background:var(--panel-2); border:1px solid var(--line); border-radius:14px;
+    padding:12px 14px; margin-bottom:10px;
+  }
+  .summary-title{ font-size:13px; font-weight:700; margin-bottom:6px; }
+  .summary-line{ font-size:12px; color:var(--muted); font-family:'JetBrains Mono',monospace; margin-top:2px;}
+  .summary-line b{ color:var(--text); }
+
+  .shape-tag{
+    display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted);
+    font-family:'JetBrains Mono',monospace; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:8px;
+  }
+  .swatch{ width:10px; height:10px; border-radius:3px; display:inline-block; flex-shrink:0; }
+
+  .mini-coords{ margin-top:10px; border-top:1px solid rgba(255,255,255,0.08); padding-top:8px; }
+  .mini-coord-row{
+    font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted);
+    padding:3px 0; display:flex; gap:8px;
+  }
+  .mini-coord-row .n{
+    width:16px; height:16px; border-radius:50%; background:rgba(0,0,0,0.25);
+    display:inline-flex; align-items:center; justify-content:center; font-size:9px; flex-shrink:0; color:var(--text);
+  }
+
+  .error-box{
+    background:#ff5c5c1a; border:1px solid #ff5c5c44; color:#ffb3b3; border-radius:10px;
+    padding:10px 12px; font-size:12px; margin-top:8px; font-family:'JetBrains Mono',monospace; line-height:1.5;
+  }
+
+  /* toast for GPS */
+  #toast{
+    position:absolute; bottom:calc(62vh + 10px); left:50%; transform:translateX(-50%);
+    background:var(--panel-2); border:1px solid var(--line); color:var(--text);
+    padding:9px 16px; border-radius:16px; font-size:12px; z-index:700; opacity:0; pointer-events:none;
+    transition:opacity .2s; max-width:min(86vw, 360px); width:max-content; text-align:center; line-height:1.5;
+    box-shadow:0 4px 16px rgba(0,0,0,0.4);
+  }
+  #toast.show{ opacity:1; }
+
+  ::-webkit-scrollbar{ width:0; height:0; }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <div id="topbar">
+    <div class="brand">
+      <img class="brand-logo" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAZAAAACPCAYAAADUSI02AAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAA2RpVFh0WE1MOmNvbS5hZG9iZS54bXAAAAAAADw/eHBhY2tldCBiZWdpbj0i77u/IiBpZD0iVzVNME1wQ2VoaUh6cmVTek5UY3prYzlkIj8+IDx4OnhtcG1ldGEgeG1sbnM6eD0iYWRvYmU6bnM6bWV0YS8iIHg6eG1wdGs9IkFkb2JlIFhNUCBDb3JlIDUuMC1jMDYwIDYxLjEzNDc3NywgMjAxMC8wMi8xMi0xNzozMjowMCAgICAgICAgIj4gPHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj4gPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eG1wTU09Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC9tbS8iIHhtbG5zOnN0UmVmPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvc1R5cGUvUmVzb3VyY2VSZWYjIiB4bWxuczp4bXA9Imh0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC8iIHhtcE1NOk9yaWdpbmFsRG9jdW1lbnRJRD0ieG1wLmRpZDozMzQyQzc2MThDRjhERjExOEZERTg3REE5OTJGNDY3RCIgeG1wTU06RG9jdW1lbnRJRD0ieG1wLmRpZDo5MTgwRjIxQTQ4MDkxMUUxQjQ1RkYyRTE3NTI0NjE1OSIgeG1wTU06SW5zdGFuY2VJRD0ieG1wLmlpZDo5MTgwRjIxOTQ4MDkxMUUxQjQ1RkYyRTE3NTI0NjE1OSIgeG1wOkNyZWF0b3JUb29sPSJBZG9iZSBQaG90b3Nob3AgQ1M1IFdpbmRvd3MiPiA8eG1wTU06RGVyaXZlZEZyb20gc3RSZWY6aW5zdGFuY2VJRD0ieG1wLmlpZDozNTQyQzc2MThDRjhERjExOEZERTg3REE5OTJGNDY3RCIgc3RSZWY6ZG9jdW1lbnRJRD0ieG1wLmRpZDozMzQyQzc2MThDRjhERjExOEZERTg3REE5OTJGNDY3RCIvPiA8L3JkZjpEZXNjcmlwdGlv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" alt="NUMAN">
+      <div class="brand-titles">
+        <h1>Талбай хэмжигч</h1>
+        <div class="sub">GOOGLE SATELLITE · MN</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="mapToolbar">
+    <button id="fullscreenBtn" class="toolbtn" title="Дэлгэц дүүргэх">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 3H5a2 2 0 0 0-2 2v3"/>
+        <path d="M21 8V5a2 2 0 0 0-2-2h-3"/>
+        <path d="M3 16v3a2 2 0 0 0 2 2h3"/>
+        <path d="M16 21h3a2 2 0 0 0 2-2v-3"/>
+      </svg>
+    </button>
+    <button id="trackBtn" class="toolbtn" title="Байршил + зам бичиж эхлэх">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="2" y1="12" x2="5" y2="12"/>
+        <line x1="19" y1="12" x2="22" y2="12"/>
+        <line x1="12" y1="2" x2="12" y2="5"/>
+        <line x1="12" y1="19" x2="12" y2="22"/>
+        <circle cx="12" cy="12" r="7"/>
+        <circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/>
+      </svg>
+    </button>
+    <button id="basemapToggle" class="toolbtn">ХАЙРЦАГ: ЦЭВЭР</button>
+    <div id="northArrow" title="Хойд зүг">
+      <svg viewBox="0 0 32 42" width="30" height="40">
+        <text x="16" y="10" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="11" font-weight="700" fill="#e9f2ec">N</text>
+        <polygon points="16,14 16,36 24,32" fill="#ff7a3d"/>
+        <polygon points="16,14 16,36 8,32" fill="#e9f2ec"/>
+      </svg>
+    </div>
+  </div>
+
+  <div id="map"></div>
+  <div id="crosshair">
+    <svg viewBox="0 0 34 34">
+      <circle cx="17" cy="17" r="3" fill="#ff7a3d"/>
+      <line x1="17" y1="2" x2="17" y2="12" stroke="#ff7a3d" stroke-width="2"/>
+      <line x1="17" y1="22" x2="17" y2="32" stroke="#ff7a3d" stroke-width="2"/>
+      <line x1="2" y1="17" x2="12" y2="17" stroke="#ff7a3d" stroke-width="2"/>
+      <line x1="22" y1="17" x2="32" y2="17" stroke="#ff7a3d" stroke-width="2"/>
+    </svg>
+  </div>
+  <div id="toast"></div>
+
+  <div id="sheet">
+    <div id="dragHandle"></div>
+
+    <div class="tabs">
+      <div class="tab active" data-mode="tap">Товшиж зурах</div>
+      <div class="tab" data-mode="text">Координат бичих</div>
+    </div>
+
+    <!-- TAP MODE -->
+    <div class="panel active" id="panel-tap">
+      <div id="tapStats">
+        <div class="stat-chip"><div class="k">Цэгүүд</div><div class="v" id="tapCount">0</div></div>
+        <div class="stat-chip"><div class="k">Төрөл</div><div class="v" id="tapType">—</div></div>
+      </div>
+      <div class="btnrow">
+        <button class="btn-primary" id="btnAddCenter">+ Төв цэг нэмэх</button>
+        <button class="btn-secondary" id="btnGPS">📍 Миний байршил</button>
+      </div>
+      <div class="btnrow" style="margin-top:8px;">
+        <button class="btn-ghost" id="btnUndo">↩︎ Сүүлийн цэг арилгах</button>
+        <button class="btn-danger" id="btnClearTap">Бүгдийг цэвэрлэх</button>
+      </div>
+      <div class="hint">Газрын зургийг чирж голлуулаад «Төв цэг нэмэх»-ийг дараарай, эсвэл GPS байршлаа ашиглана уу. 1 цэг → цэг, 2 цэг → шугам, 3+ цэг → полигон ба талбай.</div>
+    </div>
+
+    <!-- TEXT MODE -->
+    <div class="panel" id="panel-text">
+      <div class="order-toggle">
+        <span id="orderLabel">Дараалал (N/S/E/W үсэггүй үед): Өргөрөг, Уртраг</span>
+        <div class="switch" id="orderSwitch"><div class="knob"></div></div>
+      </div>
+      <textarea id="coordInput" placeholder="49°32'00.7&quot;N, 107°20'28.1&quot;E&#10;49°31'39.1&quot;N, 107°20'43.6&quot;E&#10;49°32'12.5&quot;N, 107°22'49.8&quot;E&#10;49°32'34.5&quot;N, 107°22'35.8&quot;E&#10;&#10;49°32'30.5&quot;N, 107°22'39.8&quot;E"></textarea>
+      <details class="format-hint">
+        <summary>Дэмждэг форматууд ба олон дүрсийн тухай</summary>
+        <div class="hint-content">
+          • Аравтын градус: <code>47.9184, 106.9177</code><br>
+          • Градус-минут-секунд (DMS): <code>49 32 10.2, 107 22 03.4</code><br>
+          • ° ′ ″ тэмдэгтэй: <code>49°32'10.2"N, 107°22'03.4"E</code><br>
+          • Градус-минут (DM): <code>49 32.170, 107 22.057</code><br>
+          • UTM (бүс+хагас бөмбөрцөг, Easting/Northing метрээр): <code>48N 675849, 4869493</code><br>
+          N/S/E/W үсэг байвал өргөрөг/уртрагийг автоматаар танина.<br><br>
+          <b>Олон дүрс:</b> хоосон мөрөөр (параграфаар) тусгаарлан хэдэн ч дүрс нэг дор оруулж болно. Тасралтгүй мөрүүдийн бүлэг доторх координатын тоогоор: <b>1 мөр → цэг</b>, <b>2 мөр → шугам</b>, <b>3+ мөр → полигон/талбай</b> болно.
+        </div>
+      </details>
+      <div class="btnrow">
+        <button class="btn-primary" id="btnCalc">Тооцоолох</button>
+        <button class="btn-secondary" id="btnClearText">Цэвэрлэх</button>
+      </div>
+      <div id="textError"></div>
+    </div>
+
+    <!-- EXPORT -->
+    <div id="exportBar" class="export-bar">
+      <span class="export-label">Экспорт</span>
+      <button class="export-btn" id="btnExportKML" type="button">KML</button>
+      <button class="export-btn" id="btnExportGPX" type="button">GPX</button>
+      <button class="export-btn" id="btnExportSHP" type="button">SHP (zip)</button>
+    </div>
+
+    <!-- RESULTS -->
+    <div id="results"></div>
+
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Turf.js/6.5.0/turf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+<script src="https://unpkg.com/@mapbox/shp-write@latest/shpwrite.js"></script>
+<script>
+(function(){
+  // ---------- Map setup ----------
+  var map = L.map('map', { zoomControl:false, attributionControl:false }).setView([47.9184, 106.9177], 14);
+  L.control.zoom({ position:'bottomright' }).addTo(map);
+  L.control.attribution({ position:'bottomleft', prefix:false }).addAttribution('© Google').addTo(map);
+  L.control.scale({ position:'bottomleft', metric:true, imperial:false, maxWidth:120 }).addTo(map);
+
+  var satPure = L.tileLayer('https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+    subdomains:['mt0','mt1','mt2','mt3'], maxZoom:21
+  });
+  var satHybrid = L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+    subdomains:['mt0','mt1','mt2','mt3'], maxZoom:21
+  });
+  satPure.addTo(map);
+  var hybridOn = false;
+  document.getElementById('basemapToggle').addEventListener('click', function(){
+    hybridOn = !hybridOn;
+    if(hybridOn){ map.removeLayer(satPure); satHybrid.addTo(map); this.textContent = 'ХАЙРЦАГ: НЭРС'; }
+    else { map.removeLayer(satHybrid); satPure.addTo(map); this.textContent = 'ХАЙРЦАГ: ЦЭВЭР'; }
+  });
+
+  var drawLayer = L.layerGroup().addTo(map);
+
+  // ---------- State ----------
+  // shapes = array of { points: [{lat,lng}, ...] }. Tap mode always edits shapes[0].
+  // Text mode can produce many shapes (one per blank-line-separated block).
+  var shapes = [ { points: [] } ];
+  var mode = 'tap'; // 'tap' | 'text'
+  var lngLatOrder = false; // false = lat,lng ; true = lng,lat
+  var SHAPE_COLORS = ['#35d9b0', '#ff7a3d', '#5fb3ff', '#e8d05a', '#c792ea', '#ff6b9d', '#7ee787', '#ffb454'];
+
+  // GPS live-location + track-recording state
+  var trackActive = false;
+  var trackWatchId = null;
+  var trackShapeIndex = null;
+  var trackMarker = null;
+  var lastTrackLatLng = null;
+  var MIN_TRACK_DISTANCE = 4; // meters — filters GPS jitter while standing still
+
+  // Diagnoses *why* geolocation failed, since "Байршил авах боломжгүй байна"
+  // alone hides the real cause (insecure context, permission, signal, timeout).
+  function geoErrorMessage(err){
+    if(location.protocol === 'file:'){
+      return 'Байршил ажиллахгүй байна: энэ файлыг шууд (file://) нээсэн байна. Байршлын үйлчилгээ зөвхөн https:// эсвэл localhost хаягаар нээсэн үед л ажилладаг тул файлыг вэб сервэрт байршуулж нээнэ үү.';
+    }
+    if(!window.isSecureContext){
+      return 'Байршил ажиллахгүй байна: энэ хуудас "аюулгүй" (https://) орчинд нээгдээгүй байна.';
+    }
+    if(err && err.code === 1){
+      return 'Байршлын зөвшөөрөл олгогдоогүй байна. Chrome-ийн сайтын тохиргооноос («i» товч → Байршил) зөвшөөрнө үү.';
+    }
+    if(err && err.code === 2){
+      return 'Байршил тодорхойлогдсонгүй. Утасны GPS/Байршлын үйлчилгээ асаалттай эсэхээ шалгана уу.';
+    }
+    if(err && err.code === 3){
+      return 'Байршил тодорхойлоход хугацаа хэтэрлээ. Дохио сул байж магадгүй — задгай орчинд дахин оролдоно уу.';
+    }
+    return 'Байршил авах боломжгүй байна.';
+  }
+
+  // ---------- Helpers ----------
+  function fmt(n, d){ return Number(n).toFixed(d===undefined?6:d); }
+
+  function toast(msg){
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toast._tm);
+    var duration = Math.min(7000, Math.max(2200, msg.length * 65));
+    toast._tm = setTimeout(function(){ t.classList.remove('show'); }, duration);
+  }
+
+  function badgeIcon(num, color){
+    return L.divIcon({
+      html: '<div class="pt-badge" style="border-color:'+color+'">'+num+'</div>',
+      className:'', iconSize:[26,26], iconAnchor:[13,13]
+    });
+  }
+
+  function distanceMeters(a,b){
+    return turf.distance([a.lng,a.lat],[b.lng,b.lat], {units:'kilometers'}) * 1000;
+  }
+
+  function areaSqMeters(pts){
+    var coords = pts.map(function(p){return [p.lng,p.lat];});
+    coords.push(coords[0]);
+    var poly = turf.polygon([coords]);
+    return turf.area(poly);
+  }
+
+  function perimeterMeters(pts){
+    var total = 0;
+    for(var i=0;i<pts.length;i++){
+      var a = pts[i], b = pts[(i+1)%pts.length];
+      total += distanceMeters(a,b);
+    }
+    return total;
+  }
+
+  // Sum of consecutive segment lengths, WITHOUT closing the loop (open path/route).
+  function pathLengthMeters(pts){
+    var total = 0;
+    for(var i=0;i<pts.length-1;i++){
+      total += distanceMeters(pts[i], pts[i+1]);
+    }
+    return total;
+  }
+
+  var CLOSE_LOOP_METERS = 20; // if a recorded GPS track ends within this distance of its start, treat it as a closed area
+  // Decide how a shape should be treated. Manually-entered shapes keep the
+  // simple rule (1=point,2=line,3+=polygon). GPS-recorded tracks are treated
+  // as an open route (line) unless the walked path loops back near its
+  // starting point, in which case it's treated as a closed area (polygon).
+  function shapeKind(shape){
+    var pts = shape.points;
+    if(pts.length === 0) return 'empty';
+    if(pts.length === 1) return 'point';
+    if(shape.isTrack){
+      if(pts.length >= 3 && distanceMeters(pts[0], pts[pts.length-1]) <= CLOSE_LOOP_METERS){
+        return 'polygon';
+      }
+      return 'line';
+    }
+    return pts.length === 2 ? 'line' : 'polygon';
+  }
+
+  function humanArea(sqm){
+    var ha = sqm/10000;
+    if(sqm < 10000) return { big: fmt(sqm,1)+' м²', small: fmt(ha,4)+' га' };
+    return { big: fmt(ha,3)+' га', small: fmt(sqm,0)+' м²' };
+  }
+  function humanLen(m){
+    if(m < 1000) return { big: fmt(m,1)+' м', small: fmt(m/1000,3)+' км' };
+    return { big: fmt(m/1000,3)+' км', small: fmt(m,0)+' м' };
+  }
+
+  // ---------- Draw / recompute (multi-shape) ----------
+  function redrawAll(){
+    drawLayer.clearLayers();
+    document.getElementById('tapCount').textContent = shapes[0] ? shapes[0].points.length : 0;
+
+    var totals = { totalPolyArea:0, totalLineLen:0, polyCount:0, lineCount:0, pointCount:0 };
+    var allLatLngs = [];
+    var tapTypeLabel = '—';
+
+    shapes.forEach(function(shape, sIdx){
+      var pts = shape.points;
+      if(pts.length === 0) return;
+      var color = shape.isTrack ? '#4285f4' : SHAPE_COLORS[sIdx % SHAPE_COLORS.length];
+      var kind = shapeKind(shape);
+
+      if(shape.isTrack){
+        pts.forEach(function(p){ allLatLngs.push([p.lat, p.lng]); });
+        L.circleMarker([pts[0].lat, pts[0].lng], {
+          radius:5, color:'#fff', weight:2, fillColor:color, fillOpacity:1
+        }).addTo(drawLayer);
+      } else {
+        pts.forEach(function(p, i){
+          allLatLngs.push([p.lat, p.lng]);
+          L.marker([p.lat, p.lng], { icon: badgeIcon(i+1, color) }).addTo(drawLayer);
+        });
+      }
+
+      if(kind === 'point'){
+        totals.pointCount++;
+        if(sIdx === 0) tapTypeLabel = 'Цэг';
+      } else if(kind === 'line'){
+        L.polyline(pts.map(function(p){return [p.lat,p.lng];}), {
+          color:color, weight:4, opacity:0.95
+        }).addTo(drawLayer);
+        totals.lineCount++;
+        totals.totalLineLen += pathLengthMeters(pts);
+        if(sIdx === 0) tapTypeLabel = 'Шугам';
+      } else {
+        L.polygon(pts.map(function(p){return [p.lat,p.lng];}), {
+          color:color, weight:3, fillColor:color, fillOpacity:0.22
+        }).addTo(drawLayer);
+        totals.polyCount++;
+        totals.totalPolyArea += areaSqMeters(pts);
+        if(sIdx === 0) tapTypeLabel = 'Полигон';
+      }
+    });
+
+    document.getElementById('tapType').textContent = tapTypeLabel;
+    renderResultsPanel(totals);
+
+    if(allLatLngs.length && !trackActive){
+      map.fitBounds(L.latLngBounds(allLatLngs), { padding:[60,60], maxZoom:18 });
+    }
+  }
+
+  function renderResultsPanel(totals){
+    var results = document.getElementById('results');
+    var exportBar = document.getElementById('exportBar');
+    var nonEmpty = [];
+    shapes.forEach(function(s, i){ if(s.points.length > 0) nonEmpty.push({ shape:s, colorIdx:i }); });
+
+    if(nonEmpty.length === 0){
+      results.classList.remove('show');
+      results.innerHTML = '';
+      exportBar.classList.remove('show');
+      return;
+    }
+    results.classList.add('show');
+    exportBar.classList.add('show');
+
+    var html = '';
+
+    if(nonEmpty.length > 1){
+      var parts = [];
+      if(totals.polyCount) parts.push(totals.polyCount+' полигон');
+      if(totals.lineCount) parts.push(totals.lineCount+' шугам');
+      if(totals.pointCount) parts.push(totals.pointCount+' цэг');
+      html += '<div class="summary-card">';
+      html += '<div class="summary-title">Нийт '+nonEmpty.length+' дүрс · '+parts.join(', ')+'</div>';
+      if(totals.polyCount){
+        html += '<div class="summary-line">Нийт талбай: <b>'+fmt(totals.totalPolyArea/10000,4)+' га</b> ('+fmt(totals.totalPolyArea,0)+' м²)</div>';
+      }
+      if(totals.lineCount){
+        html += '<div class="summary-line">Нийт урт: <b>'+fmt(totals.totalLineLen,1)+' м</b> ('+fmt(totals.totalLineLen/1000,3)+' км)</div>';
+      }
+      html += '</div>';
+    }
+
+    nonEmpty.forEach(function(entry, idx){
+      var pts = entry.shape.points;
+      var isTrack = !!entry.shape.isTrack;
+      var color = isTrack ? '#4285f4' : SHAPE_COLORS[entry.colorIdx % SHAPE_COLORS.length];
+      var kind = shapeKind(entry.shape);
+      var typeLabel, big, small, grid;
+
+      if(kind === 'point'){
+        typeLabel = 'ЦЭГ';
+        big = 'Ганц цэг';
+        small = 'Талбай/урт тооцоологдохгүй';
+        grid = [
+          {k:'ӨРГӨРӨГ', v: fmt(pts[0].lat,6)},
+          {k:'УРТРАГ', v: fmt(pts[0].lng,6)}
+        ];
+      } else if(kind === 'line'){
+        typeLabel = isTrack ? 'GPS ЗАМ' : 'ШУГАМ';
+        var d = pathLengthMeters(pts);
+        var hl = humanLen(d);
+        big = hl.big; small = hl.small;
+        grid = [
+          {k:'ЦЭГИЙН ТОО', v: pts.length},
+          {k:'УРТ (М)', v: fmt(d,1)}
+        ];
+      } else {
+        typeLabel = isTrack ? 'GPS ТАЛБАЙ' : 'ПОЛИГОН';
+        var area = areaSqMeters(pts);
+        var per = perimeterMeters(pts);
+        var ha = humanArea(area);
+        big = ha.big; small = ha.small;
+        grid = [
+          {k:'ОРОЙН ТОО', v: pts.length},
+          {k:'ТОЙРОГ (М)', v: fmt(per,1)},
+          {k:'ГА', v: fmt(area/10000,4)},
+          {k:'М²', v: fmt(area,0)}
+        ];
+      }
+
+      html += '<div class="result-card" style="border:1px solid '+color+'55; background:linear-gradient(135deg,'+color+'22, transparent)">';
+      if(nonEmpty.length > 1){
+        html += '<div class="shape-tag"><span class="swatch" style="background:'+color+'"></span>Дүрс '+(idx+1)+(isTrack?' · GPS':'')+'</div>';
+      }
+      html += '<span class="type" style="background:'+color+'; color:#0b1210">'+typeLabel+'</span>';
+      html += '<div class="big">'+big+'</div>';
+      html += '<div class="small">'+small+'</div>';
+      html += '<div class="result-grid">';
+      grid.forEach(function(g){
+        html += '<div class="item"><div class="k">'+g.k+'</div><div class="v">'+g.v+'</div></div>';
+      });
+      html += '</div>';
+      html += '<div class="mini-coords">';
+      if(isTrack && pts.length > 6){
+        [pts[0], pts[1]].forEach(function(p, i){
+          html += '<div class="mini-coord-row"><span class="n">'+(i+1)+'</span>'+fmt(p.lat,6)+', '+fmt(p.lng,6)+'</div>';
+        });
+        html += '<div class="mini-coord-row" style="opacity:0.6">⋯ дунд зэргийн '+(pts.length-4)+' цэг ⋯</div>';
+        [pts[pts.length-2], pts[pts.length-1]].forEach(function(p, i){
+          html += '<div class="mini-coord-row"><span class="n">'+(pts.length-1+i)+'</span>'+fmt(p.lat,6)+', '+fmt(p.lng,6)+'</div>';
+        });
+      } else {
+        pts.forEach(function(p, i){
+          html += '<div class="mini-coord-row"><span class="n">'+(i+1)+'</span>'+fmt(p.lat,6)+', '+fmt(p.lng,6)+'</div>';
+        });
+      }
+      html += '</div>';
+      html += '</div>';
+    });
+
+    results.innerHTML = html;
+  }
+
+  // ---------- Export: KML / GPX / SHP ----------
+  function escapeXml(str){
+    return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
+  }
+
+  function getNonEmptyShapes(){
+    var out = [];
+    shapes.forEach(function(s, i){ if(s.points.length > 0) out.push({ shape:s, colorIdx:i }); });
+    return out;
+  }
+
+  function shapesToGeoJSON(){
+    var nonEmpty = getNonEmptyShapes();
+    var features = nonEmpty.map(function(entry, idx){
+      var pts = entry.shape.points;
+      var props = { NAME: 'Shape_'+(idx+1) };
+      var geometry;
+      if(pts.length === 1){
+        props.TYPE = 'point';
+        geometry = { type:'Point', coordinates:[pts[0].lng, pts[0].lat] };
+      } else if(pts.length === 2){
+        props.TYPE = 'line';
+        props.LENGTH_M = Math.round(distanceMeters(pts[0], pts[1]) * 10) / 10;
+        geometry = { type:'LineString', coordinates: pts.map(function(p){ return [p.lng, p.lat]; }) };
+      } else {
+        props.TYPE = 'polygon';
+        var area = areaSqMeters(pts);
+        props.AREA_M2 = Math.round(area);
+        props.AREA_HA = Math.round(area/10000 * 10000) / 10000;
+        var ring = pts.map(function(p){ return [p.lng, p.lat]; });
+        ring.push(ring[0]);
+        geometry = { type:'Polygon', coordinates:[ring] };
+      }
+      return { type:'Feature', properties: props, geometry: geometry };
+    });
+    return { type:'FeatureCollection', features: features };
+  }
+
+  function colorToKmlBgr(hex){
+    hex = hex.replace('#','');
+    var r = hex.substring(0,2), g = hex.substring(2,4), b = hex.substring(4,6);
+    return (b+g+r).toLowerCase();
+  }
+
+  function toKmlCoords(pts, close){
+    var list = pts.map(function(p){ return p.lng.toFixed(7)+','+p.lat.toFixed(7)+',0'; });
+    if(close) list.push(list[0]);
+    return list.join(' ');
+  }
+
+  function generateKML(){
+    var nonEmpty = getNonEmptyShapes();
+    var placemarks = nonEmpty.map(function(entry, idx){
+      var pts = entry.shape.points;
+      var color = SHAPE_COLORS[entry.colorIdx % SHAPE_COLORS.length];
+      var bgr = colorToKmlBgr(color);
+      var name = 'Дүрс '+(idx+1);
+      var desc = '';
+      var geomXml = '';
+      if(pts.length === 1){
+        name += ' (Цэг)';
+        geomXml = '<Point><coordinates>'+toKmlCoords(pts,false)+'</coordinates></Point>';
+      } else if(pts.length === 2){
+        var d = distanceMeters(pts[0], pts[1]);
+        name += ' (Шугам)';
+        desc = 'Урт: '+fmt(d,1)+' м';
+        geomXml = '<LineString><tessellate>1</tessellate><coordinates>'+toKmlCoords(pts,false)+'</coordinates></LineString>';
+      } else {
+        var area = areaSqMeters(pts);
+        name += ' (Полигон)';
+        desc = 'Талбай: '+fmt(area,0)+' м\u00b2 ('+fmt(area/10000,4)+' га)';
+        geomXml = '<Polygon><outerBoundaryIs><LinearRing><coordinates>'+toKmlCoords(pts,true)+'</coordinates></LinearRing></outerBoundaryIs></Polygon>';
+      }
+      return '<Placemark><name>'+escapeXml(name)+'</name>'
+        + (desc ? '<description>'+escapeXml(desc)+'</description>' : '')
+        + '<Style><LineStyle><color>ff'+bgr+'</color><width>3</width></LineStyle>'
+        + '<PolyStyle><color>77'+bgr+'</color></PolyStyle></Style>'
+        + geomXml + '</Placemark>';
+    }).join('\n');
+
+    return '<?xml version="1.0" encoding="UTF-8"?>\n'
+      + '<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Талбай хэмжигч</name>\n'
+      + placemarks
+      + '\n</Document></kml>';
+  }
+
+  function generateGPX(){
+    var nonEmpty = getNonEmptyShapes();
+    var wpts = '', trks = '';
+    nonEmpty.forEach(function(entry, idx){
+      var pts = entry.shape.points;
+      var name = 'Дүрс '+(idx+1);
+      if(pts.length === 1){
+        wpts += '<wpt lat="'+pts[0].lat.toFixed(7)+'" lon="'+pts[0].lng.toFixed(7)+'"><name>'+escapeXml(name+' (Цэг)')+'</name></wpt>\n';
+      } else {
+        var closed = pts.length >= 3;
+        var segPts = pts.slice();
+        if(closed) segPts.push(pts[0]);
+        var trkptsXml = segPts.map(function(p){
+          return '<trkpt lat="'+p.lat.toFixed(7)+'" lon="'+p.lng.toFixed(7)+'"></trkpt>';
+        }).join('\n');
+        var label = closed ? ' (Полигон)' : ' (Шугам)';
+        trks += '<trk><name>'+escapeXml(name+label)+'</name><trkseg>\n'+trkptsXml+'\n</trkseg></trk>\n';
+      }
+    });
+    return '<?xml version="1.0" encoding="UTF-8"?>\n'
+      + '<gpx version="1.1" creator="Талбай хэмжигч" xmlns="http://www.topografix.com/GPX/1/1">\n'
+      + wpts + trks
+      + '</gpx>';
+  }
+
+  function downloadTextFile(content, filename, mime){
+    var blob = new Blob([content], { type: mime });
+    if(typeof saveAs === 'function'){
+      saveAs(blob, filename);
+    } else {
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(function(){ URL.revokeObjectURL(url); }, 1500);
+    }
+  }
+
+  document.getElementById('btnExportKML').addEventListener('click', function(){
+    if(getNonEmptyShapes().length === 0){ toast('Эхлээд дүрс зурна уу'); return; }
+    downloadTextFile(generateKML(), 'talbai-hemjigch.kml', 'application/vnd.google-earth.kml+xml;charset=utf-8');
+    toast('KML татагдлаа');
+  });
+
+  document.getElementById('btnExportGPX').addEventListener('click', function(){
+    if(getNonEmptyShapes().length === 0){ toast('Эхлээд дүрс зурна уу'); return; }
+    downloadTextFile(generateGPX(), 'talbai-hemjigch.gpx', 'application/gpx+xml;charset=utf-8');
+    toast('GPX татагдлаа');
+  });
+
+  document.getElementById('btnExportSHP').addEventListener('click', function(){
+    if(getNonEmptyShapes().length === 0){ toast('Эхлээд дүрс зурна уу'); return; }
+    if(typeof shpwrite === 'undefined'){
+      toast('SHP сан ачаалагдсангүй (интернэт холболтоо шалгана уу)');
+      return;
+    }
+    toast('SHP бэлтгэж байна…');
+    try{
+      shpwrite.zip(shapesToGeoJSON(), { outputType:'blob', filename:'talbai_hemjigch' }).then(function(blob){
+        if(typeof saveAs === 'function'){
+          saveAs(blob, 'talbai-hemjigch-shp.zip');
+        } else {
+          var url = URL.createObjectURL(blob);
+          var a = document.createElement('a');
+          a.href = url; a.download = 'talbai-hemjigch-shp.zip';
+          document.body.appendChild(a); a.click(); document.body.removeChild(a);
+          setTimeout(function(){ URL.revokeObjectURL(url); }, 1500);
+        }
+        toast('SHP татагдлаа');
+      }).catch(function(){
+        toast('SHP экспорт амжилтгүй боллоо');
+      });
+    } catch(e){
+      toast('SHP экспорт амжилтгүй боллоо');
+    }
+  });
+
+  // ---------- Tab switching ----------
+  document.querySelectorAll('.tab').forEach(function(tab){
+    tab.addEventListener('click', function(){
+      document.querySelectorAll('.tab').forEach(function(t){t.classList.remove('active');});
+      document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('active');});
+      this.classList.add('active');
+      mode = this.getAttribute('data-mode');
+      document.getElementById('panel-'+mode).classList.add('active');
+      document.getElementById('crosshair').style.display = (mode==='tap') ? 'block' : 'none';
+    });
+  });
+  // ---------- Fullscreen toggle ----------
+  var expandIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>';
+  var collapseIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>';
+
+  var fsBtn = document.getElementById('fullscreenBtn');
+  var fsActive = false;
+
+  function setFsState(on){
+    fsActive = on;
+    document.body.classList.toggle('fs-active', on);
+    fsBtn.innerHTML = on ? collapseIcon : expandIcon;
+    fsBtn.title = on ? 'Дэлгэцээс гарах' : 'Дэлгэц дүүргэх';
+    setTimeout(function(){ map.invalidateSize(); }, 260);
+  }
+
+  function requestFs(el){
+    var fn = el.requestFullscreen || el.webkitRequestFullscreen || el.msRequestFullscreen;
+    if(fn) { try { fn.call(el); } catch(e){} }
+  }
+  function exitFs(){
+    var fn = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
+    if(fn) { try { fn.call(document); } catch(e){} }
+  }
+
+  fsBtn.addEventListener('click', function(){
+    if(!fsActive){
+      setFsState(true);
+      requestFs(document.getElementById('app'));
+    } else {
+      setFsState(false);
+      if(document.fullscreenElement || document.webkitFullscreenElement){ exitFs(); }
+    }
+  });
+
+  ['fullscreenchange','webkitfullscreenchange','msfullscreenchange'].forEach(function(evt){
+    document.addEventListener(evt, function(){
+      var isFs = !!(document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement);
+      if(!isFs && fsActive){ setFsState(false); }
+    });
+  });
+
+  document.getElementById('crosshair').style.display = 'block';
+
+  // ---------- Drag handle collapse ----------
+  document.getElementById('dragHandle').addEventListener('click', function(){
+    document.getElementById('sheet').classList.toggle('collapsed');
+  });
+
+  // ---------- Tap mode buttons ----------
+  document.getElementById('btnAddCenter').addEventListener('click', function(){
+    var c = map.getCenter();
+    shapes[0].points.push({ lat:c.lat, lng:c.lng });
+    redrawAll();
+  });
+  document.getElementById('btnUndo').addEventListener('click', function(){
+    shapes[0].points.pop();
+    redrawAll();
+  });
+  document.getElementById('btnClearTap').addEventListener('click', function(){
+    shapes[0].points = [];
+    redrawAll();
+  });
+  document.getElementById('btnGPS').addEventListener('click', function(){
+    if(!navigator.geolocation){ toast('GPS дэмжигдэхгүй байна'); return; }
+    if(location.protocol === 'file:'){ toast(geoErrorMessage()); return; }
+    toast('Байршил тодорхойлж байна…');
+    navigator.geolocation.getCurrentPosition(function(pos){
+      var lat = pos.coords.latitude, lng = pos.coords.longitude;
+      shapes[0].points.push({lat:lat, lng:lng});
+      map.setView([lat,lng], Math.max(map.getZoom(),17));
+      redrawAll();
+      toast('Байршил нэмэгдлээ');
+    }, function(err){
+      toast(geoErrorMessage(err));
+    }, { enableHighAccuracy:true, timeout:12000 });
+  });
+
+  // ---------- Live location + GPS track recording (single toggle button) ----------
+  var trackBtn = document.getElementById('trackBtn');
+
+  function updateMeMarker(lat, lng){
+    var latlng = [lat, lng];
+    if(!trackMarker){
+      trackMarker = L.marker(latlng, {
+        icon: L.divIcon({
+          html:'<div class="me-marker-wrap"><div class="me-pulse"></div><div class="me-dot"></div></div>',
+          className:'', iconSize:[20,20], iconAnchor:[10,10]
+        }),
+        zIndexOffset: 1000,
+        interactive:false
+      }).addTo(map); // added directly to the map (not drawLayer) so redraws never clear it
+    } else {
+      trackMarker.setLatLng(latlng);
+    }
+  }
+
+  function startTracking(){
+    if(!navigator.geolocation){ toast('GPS дэмжигдэхгүй байна'); return; }
+    if(location.protocol === 'file:'){ toast(geoErrorMessage()); return; }
+
+    shapes.push({ points: [], isTrack: true });
+    trackShapeIndex = shapes.length - 1;
+    lastTrackLatLng = null;
+    trackActive = true;
+    trackBtn.classList.add('active');
+    trackBtn.title = 'Зам бичихийг зогсоох';
+    toast('Байршил хайж байна…');
+
+    trackWatchId = navigator.geolocation.watchPosition(function(pos){
+      var lat = pos.coords.latitude, lng = pos.coords.longitude;
+      updateMeMarker(lat, lng);
+
+      var shouldAdd = true;
+      if(lastTrackLatLng){
+        var d = distanceMeters(lastTrackLatLng, {lat:lat, lng:lng});
+        if(d < MIN_TRACK_DISTANCE) shouldAdd = false;
+      }
+      if(shouldAdd){
+        shapes[trackShapeIndex].points.push({ lat:lat, lng:lng });
+        lastTrackLatLng = { lat:lat, lng:lng };
+        redrawAll();
+      }
+
+      map.panTo([lat, lng], { animate:true });
+      if(map.getZoom() < 16){ map.setZoom(17); }
+    }, function(err){
+      toast(geoErrorMessage(err));
+      if(err && err.code === 1){ stopTracking(); }
+    }, { enableHighAccuracy:true, maximumAge:2000, timeout:15000 });
+  }
+
+  function stopTracking(){
+    trackActive = false;
+    trackBtn.classList.remove('active');
+    trackBtn.title = 'Байршил + зам бичиж эхлэх';
+    if(trackWatchId !== null){
+      navigator.geolocation.clearWatch(trackWatchId);
+      trackWatchId = null;
+    }
+    trackShapeIndex = null;
+    lastTrackLatLng = null;
+    toast('Зам бичихийг зогсоолоо');
+    redrawAll(); // one final fitBounds now that tracking has ended
+  }
+
+  trackBtn.addEventListener('click', function(){
+    if(!trackActive){ startTracking(); } else { stopTracking(); }
+  });
+
+  // ---------- Text mode ----------
+  var orderSwitch = document.getElementById('orderSwitch');
+  orderSwitch.addEventListener('click', function(){
+    lngLatOrder = !lngLatOrder;
+    orderSwitch.classList.toggle('on', lngLatOrder);
+    document.getElementById('orderLabel').textContent = lngLatOrder
+      ? 'Дараалал: Уртраг, Өргөрөг (lng, lat)'
+      : 'Дараалал: Өргөрөг, Уртраг (lat, lng)';
+  });
+
+  // Extract every number (with optional leading minus, decimal point) from a string
+  function extractNumbers(str){
+    var m = str.match(/-?\d+(?:\.\d+)?/g);
+    return m ? m.map(Number) : [];
+  }
+
+  // Parse one "field" (everything belonging to one of the two coordinate values)
+  // Handles: decimal degrees (49.7643567), degrees+decimal minutes (49 32.5),
+  // full DMS (49 32 10.2), with or without °, ', " symbols, with or without N/S/E/W.
+  function parseDegField(str){
+    if(!str) return null;
+    var dirMatch = str.match(/[NSEWnsew]/);
+    var dir = dirMatch ? dirMatch[0].toUpperCase() : null;
+    var nums = extractNumbers(str);
+    if(nums.length === 0) return null;
+    var rawNegative = nums[0] < 0;
+    var d = Math.abs(nums[0]);
+    var mnt = nums.length > 1 ? Math.abs(nums[1]) : 0;
+    var sec = nums.length > 2 ? Math.abs(nums[2]) : 0;
+    var value = d + mnt/60 + sec/3600;
+    var negative = dir ? (dir === 'S' || dir === 'W') : rawNegative;
+    if(negative) value = -value;
+    return { value: value, dir: dir };
+  }
+
+  // Split one input line into two coordinate "fields" (lat-field, lng-field)
+  function splitFields(line){
+    line = line.trim();
+    if(line.indexOf(',') !== -1){
+      var idx = line.indexOf(',');
+      return [line.slice(0, idx), line.slice(idx+1)];
+    }
+    // no comma: try splitting right after a direction letter (N/S/E/W)
+    var re = /[NSEWnsew]/g;
+    var pos = -1, mm;
+    while((mm = re.exec(line))){ pos = mm.index; break; }
+    if(pos !== -1){
+      var a = line.slice(0, pos+1);
+      var b = line.slice(pos+1);
+      if(a.trim() && b.trim() && extractNumbers(b).length > 0) return [a, b];
+    }
+    // fallback: split whitespace-separated tokens evenly in half
+    var tokens = line.split(/\s+/).filter(Boolean);
+    if(tokens.length >= 2 && tokens.length % 2 === 0){
+      var half = tokens.length/2;
+      return [tokens.slice(0,half).join(' '), tokens.slice(half).join(' ')];
+    }
+    return [line, ''];
+  }
+
+  // ---------- UTM support ----------
+  // Detects a line written as: [UTM] <zone 1-60><hemisphere N/S> <easting>[,; ]<northing>
+  // e.g. "48N 675849, 4869493" / "48N 675849 4869493" / "48 N 675849, 4869493"
+  function parseUTMLine(line){
+    var m = line.trim().match(/^(?:UTM\s+)?(\d{1,2})\s*([NnSs])\s*[,;]?\s*([0-9]+(?:\.[0-9]+)?)\s*[,;\s]+\s*([0-9]+(?:\.[0-9]+)?)\s*$/);
+    if(!m) return null;
+    var zone = parseInt(m[1], 10);
+    if(zone < 1 || zone > 60) return null;
+    var hemi = m[2].toUpperCase();
+    var easting = parseFloat(m[3]);
+    var northing = parseFloat(m[4]);
+    return utmToLatLng(zone, hemi, easting, northing);
+  }
+
+  // Standard UTM (WGS84) inverse projection -> {lat, lng} in decimal degrees.
+  function utmToLatLng(zone, hemisphere, easting, northing){
+    var a = 6378137.0;
+    var eccSq = 0.00669438;
+    var e1 = (1 - Math.sqrt(1 - eccSq)) / (1 + Math.sqrt(1 - eccSq));
+    var x = easting - 500000.0;
+    var y = northing;
+    if(hemisphere === 'S'){ y -= 10000000.0; }
+
+    var longOrigin = (zone - 1) * 6 - 180 + 3;
+    var eccPrimeSq = eccSq / (1 - eccSq);
+
+    var M = y / 0.9996;
+    var mu = M / (a * (1 - eccSq/4 - 3*eccSq*eccSq/64 - 5*eccSq*eccSq*eccSq/256));
+
+    var phi1 = mu
+      + (3*e1/2 - 27*Math.pow(e1,3)/32) * Math.sin(2*mu)
+      + (21*e1*e1/16 - 55*Math.pow(e1,4)/32) * Math.sin(4*mu)
+      + (151*Math.pow(e1,3)/96) * Math.sin(6*mu);
+
+    var N1 = a / Math.sqrt(1 - eccSq*Math.sin(phi1)*Math.sin(phi1));
+    var T1 = Math.tan(phi1)*Math.tan(phi1);
+    var C1 = eccPrimeSq*Math.cos(phi1)*Math.cos(phi1);
+    var R1 = a*(1-eccSq) / Math.pow(1 - eccSq*Math.sin(phi1)*Math.sin(phi1), 1.5);
+    var D = x / (N1*0.9996);
+
+    var lat = phi1 - (N1*Math.tan(phi1)/R1) * (
+      D*D/2
+      - (5+3*T1+10*C1-4*C1*C1-9*eccPrimeSq) * Math.pow(D,4)/24
+      + (61+90*T1+298*C1+45*T1*T1-252*eccPrimeSq-3*C1*C1) * Math.pow(D,6)/720
+    );
+    lat = lat * (180/Math.PI);
+
+    var lon = (
+      D
+      - (1+2*T1+C1) * Math.pow(D,3)/6
+      + (5-2*C1+28*T1-3*C1*C1+8*eccPrimeSq+24*T1*T1) * Math.pow(D,5)/120
+    ) / Math.cos(phi1);
+    lon = longOrigin + lon * (180/Math.PI);
+
+    return { lat: lat, lng: lon };
+  }
+
+  // Parse the whole textarea into multiple shapes: blocks separated by one or
+  // more blank lines become separate shapes. Within a block, 1 line -> point,
+  // 2 lines -> line, 3+ lines -> polygon.
+  function parseMultiShapes(text){
+    var blocks = text.split(/\n\s*\n+/).map(function(b){return b.trim();}).filter(Boolean);
+    var parsedShapes = [];
+    var errors = [];
+    blocks.forEach(function(block, bIdx){
+      var lines = block.split('\n').map(function(l){return l.trim();}).filter(Boolean);
+      var pts = [];
+      lines.forEach(function(line, lIdx){
+        var utm = parseUTMLine(line);
+        var lat, lng;
+        if(utm){
+          lat = utm.lat; lng = utm.lng;
+          if(isNaN(lat) || isNaN(lng)){
+            errors.push('Дүрс '+(bIdx+1)+', мөр '+(lIdx+1)+': UTM утга хөрвүүлэхэд алдаа гарсан ("'+line+'")');
+            return;
+          }
+        } else {
+          var fields = splitFields(line);
+          var fA = parseDegField(fields[0]);
+          var fB = parseDegField(fields[1]);
+          if(!fA || !fB){
+            errors.push('Дүрс '+(bIdx+1)+', мөр '+(lIdx+1)+': координат таньж чадсангүй ("'+line+'")');
+            return;
+          }
+          var latField = (fA.dir === 'N' || fA.dir === 'S') ? fA : (fB.dir === 'N' || fB.dir === 'S') ? fB : null;
+          var lngField = (fA.dir === 'E' || fA.dir === 'W') ? fA : (fB.dir === 'E' || fB.dir === 'W') ? fB : null;
+          if(latField && lngField){
+            lat = latField.value; lng = lngField.value;
+          } else {
+            lat = lngLatOrder ? fB.value : fA.value;
+            lng = lngLatOrder ? fA.value : fB.value;
+          }
+        }
+        if(lat < -90 || lat > 90 || lng < -180 || lng > 180){
+          errors.push('Дүрс '+(bIdx+1)+', мөр '+(lIdx+1)+': утга хязгаараас гарсан ("'+line+'")');
+          return;
+        }
+        pts.push({ lat:lat, lng:lng });
+      });
+      if(pts.length > 0){
+        parsedShapes.push({ points: pts });
+      }
+    });
+    return { shapes:parsedShapes, errors:errors };
+  }
+
+  document.getElementById('btnCalc').addEventListener('click', function(){
+    var text = document.getElementById('coordInput').value;
+    var errBox = document.getElementById('textError');
+    errBox.innerHTML = '';
+    var parsed = parseMultiShapes(text);
+    if(parsed.errors.length){
+      var box = document.createElement('div');
+      box.className = 'error-box';
+      box.textContent = parsed.errors.join(' · ');
+      errBox.appendChild(box);
+    }
+    if(parsed.shapes.length === 0){
+      toast('Хүчинтэй координат олдсонгүй');
+      return;
+    }
+    shapes = parsed.shapes;
+    redrawAll();
+  });
+
+  document.getElementById('btnClearText').addEventListener('click', function(){
+    document.getElementById('coordInput').value = '';
+    document.getElementById('textError').innerHTML = '';
+    shapes = [ { points: [] } ];
+    redrawAll();
+  });
+
+  // initial state
+  redrawAll();
+})();
+</script>
+</body>
+</html>
